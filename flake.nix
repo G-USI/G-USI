@@ -156,6 +156,15 @@
             if hasArch builder.latestVersion then mkSmoke "latest" builder.latestVersion [ pkgs.python314 ] else null;
           py311-smoke = if hasArch "2.31.0" then mkSmoke "py311" "2.31.0" [ ] else null;
           oldest-smoke = if hasArch oldest then mkSmoke "oldest" oldest [ ] else null;
+          # The offline download cache, against a stub native engine: no
+          # Pants build needed. The package's parent goes on PYTHONPATH, which
+          # is how the wrapper installs it.
+          pants-nix-download-cache = pkgs.runCommand "pants-nix-download-cache" { }
+            ''
+              cp -r ${./nix/pants/pants_nix} pants_nix
+              PYTHONPATH="$PWD" ${pkgs.python3}/bin/python3 ${./nix/pants/test-download-cache.py}
+              touch "$out"
+            '';
         }
       );
     };

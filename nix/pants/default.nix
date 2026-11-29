@@ -124,10 +124,19 @@ stdenv.mkDerivation rec {
     mkdir -p $out/bin
     makeWrapper ${python}/bin/python $out/bin/pants \
       --prefix PYTHONPATH : $out/lib/pants \
+      --prefix PYTHONPATH : $out/lib/pants-nix \
       --prefix PATH : ${lib.makeBinPath ([ python patchelf stdenv.cc.libc util-linux ] ++ extraPythons)} \
       --set NO_SCIE_WARNING 1 \
       --run "if [ \"\''${PANTS_NIX_AUTOPATCH:-1}\" = 1 ]; then $out/bin/pants-patch-caches; fi" \
-      --add-flags "-m pants"
+      --add-flags "-m pants_nix"
+
+    # The wrapper enters Pants through pants_nix, which installs the g-usi hooks
+    # and then runs `python -m pants`. PANTS_NIX_DOWNLOAD_CACHE points at a
+    # directory of sha256-named files standing in for Pants' tool-download
+    # store, so a build can run without network once warmed (see the module).
+    install -Dm644 ${./pants_nix/__init__.py} $out/lib/pants-nix/pants_nix/__init__.py
+    install -Dm644 ${./pants_nix/__main__.py} $out/lib/pants-nix/pants_nix/__main__.py
+    install -Dm644 ${./pants_nix/download_cache.py} $out/lib/pants-nix/pants_nix/download_cache.py
 
     # Pants' external tools (rustup-managed Rust toolchains, downloaded
     # binaries) live in append-only named caches as generic-Linux ELFs.
