@@ -206,6 +206,12 @@ parameters get safe defaults; nothing is ever removed inside a major.
   rpath append for executables; ldd-gated rpath add for shared
   objects), stamp-keyed to the wrapper's interpreter+rpath so any
   g-usi bump that changes either forces exactly one re-sweep.
+- opt-in, `PANTS_NIX_DOWNLOAD_CACHE=<dir>`: Pants' `DownloadFile`
+  requests are served from, or recorded into, a plain directory of
+  `<sha256>/<file name>` entries (an import hook swaps
+  `native_engine.download_file`; a hit is handed to Pants' own
+  `file://` path, digest-checked). It covers the *download* side of
+  tool fetches only; who may *exec* a downloaded binary is unchanged.
 
 **Downstream owns** PATH provisioning for tools exec'd mid-run from
 Pants' process sandbox (downloaded-tool plugins: nodejs, terraform,

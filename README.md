@@ -37,6 +37,8 @@ see [FHS retirement](docs/COMPAT.md#fhs-retirement).
 |       |-- versions.nix       # Version registry (auto-aggregates versions/)
 |       |-- versions/          # Per-release version data (generated)
 |       |-- patch-caches.sh    # pants-patch-caches runtime sweep
+|       |-- pants_nix/         # pants_nix: what the wrapper runs before pants (download cache hook)
+|       |-- test-download-cache.py  # its test (flake check)
 |       `-- scripts/           # generate.py, gen-versions.sh, list-versions.sh
 |-- pants.toml                 # Pants config for the plugins (pins the devshell Pants version)
 |-- 3rdparty/python/           # Lockfiles for the gusi-pants-plugins resolve
@@ -127,6 +129,18 @@ explicitly with `pinned.mkPantsPinned { version = "..."; }`.
   `PANTS_NIX_AUTOPATCH=0`. Run it by hand any time with
   `$(nix build --print-out-paths <flake>#pkg)/bin/pants-patch-caches`;
   it reports how many binaries and shared objects it patched.
+- The wrapper enters Pants through `pants_nix` (`python -m pants_nix`),
+  which installs the hooks below and then runs `python -m pants`.
+- **Offline tool downloads, opt-in**: `PANTS_NIX_DOWNLOAD_CACHE=<dir>`
+  names a directory of `<sha256>/<file name>` entries that stands in for
+  Pants' own store of `DownloadFile` results (rustup-init, the pex
+  tool, node, ...), which cannot be shipped or recreated without
+  network. An entry that is there is served through Pants' native
+  `file://` path, digest-checked; one that is missing is downloaded and
+  recorded. So one online warm-up run fills the cache and later runs
+  need no network for tool downloads. Unset, the hook is inert. It
+  changes nothing about *executing* a downloaded binary - see the next
+  bullet. Covered by the `pants-nix-download-cache` flake check.
 - Expose the interpreters your resolves need via `extraPythons`
   (`extraPythons = [ pkgs.python314 ];`).
 - **Point every downloaded-tool plugin at PATH binaries.** Any Pants
