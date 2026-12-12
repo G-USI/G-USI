@@ -97,3 +97,41 @@ jobs:
       - name: Run plugin test suite
         run: |
           nix develop -c pants test ::
+
+      - name: Verify openapi_from_pex example
+        run: |
+          nix develop -c pants package src/python/examples/openapi_from_pex:openapi
+          nix develop -c pants export-codegen src/python/examples/openapi_from_pex:openapi
+          cmp dist/src.python.examples.openapi_from_pex/openapi.json dist/codegen/openapi.json
+          PEX_ROOT="${RUNNER_TEMP:-/tmp}/pex_root" PEX_INTERPRETER=1 \
+            nix develop -c pants run src/python/examples/openapi_from_pex:bin -- -c '
+          import json
+          from fastapi.routing import APIRoute
+          from examples.openapi_from_pex.api import app
+
+          with open("dist/src.python.examples.openapi_from_pex/openapi.json", encoding="utf-8") as handle:
+              document = json.load(handle)
+
+          assert document["openapi"] == "3.1.0", document.get("openapi")
+          # Independent oracle kept apart from api.py on purpose so route drift fails CI.
+          expected = {
+              ("/status", "get", "get_status"),
+              ("/notes", "get", "list_notes"),
+              ("/notes/{note_id}", "get", "get_note"),
+          }
+          doc_ops = {
+              (path, method, op["operationId"])
+              for path, methods in document["paths"].items()
+              for method, op in methods.items()
+          }
+          app_ops = {
+              (route.path, method.lower(), route.operation_id)
+              for route in app.routes
+              if isinstance(route, APIRoute) and route.include_in_schema
+              for method in route.methods
+          }
+          assert doc_ops == expected, f"document ops mismatch: {doc_ops}"
+          assert app_ops == expected, f"app ops mismatch: {app_ops}"
+          assert document == app.openapi(), "generated document differs from app.openapi()"
+          print("verified openapi example:", sorted(doc_ops))
+          '

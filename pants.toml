@@ -1,6 +1,10 @@
 [GLOBAL]
 pants_version = "2.33.2"
 pythonpath = ["%(buildroot)s/src/python"]
+# Non-plugin code under src/python/ should not trigger pantsd restarts.
+pantsd_invalidation_globs.add = [
+  "!src/python/examples/**",
+]
 backend_packages = [
   "pants.backend.python",
   "pants.backend.python.lint.black",
@@ -8,6 +12,7 @@ backend_packages = [
   "pants.backend.plugin_development",
   "gusi.pants.backend.alembic",
   "gusi.pants.backend.ray",
+  "gusi.pants.backend.openapi",
 ]
 print_stacktrace = true
 

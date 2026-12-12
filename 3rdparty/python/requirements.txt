@@ -4,3 +4,5 @@
 #  the default resolve — testutil already pulls it in transitively)
 
 pytest>=7
+# The OpenAPI backend's working example uses FastAPI.
+fastapi>=0.141

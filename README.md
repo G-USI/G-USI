@@ -40,7 +40,9 @@ see [FHS retirement](docs/COMPAT.md#fhs-retirement).
 |       `-- scripts/           # generate.py, gen-versions.sh, list-versions.sh
 |-- pants.toml                 # Pants config for the plugins (pins the devshell Pants version)
 |-- 3rdparty/python/           # Lockfiles for the gusi-pants-plugins resolve
-`-- src/python/gusi/           # The pants plugins themselves
+`-- src/python/
+    |-- gusi/                  # The pants plugins themselves
+    `-- examples/              # Working examples for the plugins
 ```
 
 ## Pants from Nix
@@ -180,8 +182,10 @@ Reusable Pants build system utilities for Python projects, including custom back
 ### Overview
 
 This repository provides:
-- **Pants Backends**: Distributable backends that export macros via `BuildFileAliases`
+- **Pants Backends**: Distributable backends under `src/python/gusi/pants/backend/`
   - `gusi.pants.backend.alembic` - Exports `alembic_migrations()` macro
+  - `gusi.pants.backend.openapi` - Exports `openapi_from_pex()` target for validated OpenAPI documents
+  - `gusi.pants.backend.ray` - Exports `ray_job()` target and `ray-submit` goal
 
 All backends use the isolated `gusi-pants-plugins` resolve, preventing dependency conflicts with consuming repositories.
 
@@ -667,14 +671,17 @@ nixpkgs rev, so the derivations are identical and share store paths.
 
 This repository uses the `gusi-pants-plugins` resolve for all its internal code. This ensures complete isolation from consuming repositories.
 
+- Shared development, test, and example requirements live in `3rdparty/python/requirements.txt`.
+- A backend's own runtime requirements live in `requirements.txt` beside that backend (for example, `src/python/gusi/pants/backend/openapi/requirements.txt`) so Pants resolves them automatically for downstream consumers as well.
+
 ```bash
-# Edit requirements
+# Edit shared requirements or a backend's adjacent requirements.txt
 vim 3rdparty/python/requirements.txt
 
 # Regenerate lockfile for gusi-pants-plugins resolve
 pants generate-lockfiles --resolve=gusi-pants-plugins
 
-# Commit both files
+# Commit the changed requirements file and lockfile
 git add 3rdparty/python/requirements.txt 3rdparty/python/gusi-pants-plugins.lock
 git commit -m "Update Python dependencies"
 ```
@@ -731,32 +738,70 @@ Exports the `alembic_migrations()` macro via target generator.
 - Fully self-contained - no external dependencies on plugin source
 - Distributable via PyPI or git submodule
 
-#### gusi.pants.backend.python
+#### gusi.pants.backend.openapi
 
 **Status**: Available
 
-Exports `python_library()` and `python_service()` macros via `BuildFileAliases`.
+Exports the `openapi_from_pex()` target, which runs any `pex_binary` in a sandbox (optionally overriding its `entry_point` via `PEX_MODULE` and forwarding `args`), validates the `openapi.json` it writes as an OpenAPI specification, and exposes it as a build artifact and through the `OpenApiSource` union seam. See [src/python/gusi/pants/backend/openapi/README.md](src/python/gusi/pants/backend/openapi/README.md) for the full reference and framework-agnostic usage patterns.
 
-**python_library() Parameters:**
-- `dependencies` - List of dependency targets
-- `resolve` - Python resolver to use
+**Consumer setup (`pants.toml`):**
 
-**Auto-generates targets:**
-- `reqs` - python_requirements from requirements.txt
-- `(default)` - python_sources depending on reqs + dependencies
+Enabling the backend is all a consumer needs; Pants resolves `openapi-spec-validator` and `referencing` automatically from the `requirements.txt` beside the backend:
 
-**python_service() Parameters:**
-- `dependencies` - List of specs, resources, libraries
-- `entry_point` - Entry point file (default: "main.py")
-- `resolve` - Python resolver
-- `split_layout` - PEX layout mode for split binaries (default: "packed")
+```toml
+[GLOBAL]
+backend_packages.add = ["gusi.pants.backend.openapi"]
+```
 
-**Auto-generates targets:**
-- `reqs` - python_requirements
-- `src` - python_sources
-- `bin` - Main PEX binary in venv execution mode
-- `bin-split-src` - PEX with sources only
-- `bin-split-reqs` - PEX with requirements only
+**Parameters:**
+- `dependencies` (required) - Must include exactly one `pex_binary`. Extra source targets referenced by `entry_point` are inferred automatically and mounted on `PEX_EXTRA_SYS_PATH`, so the production PEX stays clean.
+- `entry_point` (optional, default `None`) - Standard Pants entry-point override (`"export_openapi.py"`, `"api.py:export_openapi"`, `"pkg.mod"`, or `"pkg.mod:func"`). Overrides the PEX via `PEX_MODULE`; when omitted, runs the PEX's own built-in entry point.
+- `args` (optional, default `()`) - Command-line arguments forwarded to the PEX process (e.g. `["export-openapi"]`).
+- `extra_env_vars` (optional, default `()`) - `NAME=value` placeholder entries needed to construct the document (bare variable names are rejected so the Pants process's environment never leaks; never put credentials here).
+- `output_path` (optional) - Relative file path under `dist/` for `pants package`; absolute paths, `..` escapes, and trailing slashes are refused.
+
+**Output contract, validation, and version rule:**
+- The entry point writes `openapi.json` in its working directory (also passed in `OPENAPI_OUTPUT="openapi.json"`).
+- Every produced document is validated once in `generate_openapi_document` with `openapi-spec-validator` before `package`, `export-codegen`, tests, or any `OpenApiSource` consumer can observe it. Non-standard JSON constants (`NaN`, `Infinity`, `-Infinity`) are rejected.
+- Supported `openapi` versions are **3.0, 3.1, and 3.2**. Missing, non-string, Swagger 2.0, or unknown versions fail the build naming the version; schema violations fail with the path inside the document and the validator's reason; unresolved `$ref` pointers name the reference as written.
+
+**Output paths and multi-target limitation:**
+- `pants package <target>` writes `dist/<directory, slashes as dots>/<target name>.json` (or `dist/<output_path>`).
+- `pants export-codegen <target>` writes `dist/codegen/openapi.json`, and a target depending on `:openapi` sees `openapi.json` at its sandbox root.
+- Because the generated snapshot always places the file at `openapi.json`, anything that combines two targets with different documents fails with a duplicate-file `IntrinsicError` — including a single `pants export-codegen` across multiple services (`pants export-codegen ::` is the most common case), a `python_tests` target depending on both, or an `archive` packaging both. `pants package` is unaffected because each packaged file is named after its target.
+
+##### Example
+
+A runnable FastAPI example lives at `src/python/examples/openapi_from_pex/` (`api.py`, `test_api.py`, `BUILD`, [README](src/python/examples/openapi_from_pex/README.md)). `:bin` packages `api.py` (running it starts no server, and `uvicorn` is not in the plugin resolve), while `:openapi` overrides its entry point with `api.py:export_openapi`. `Note` uses a stdlib `@dataclass` because `pydantic` is not a direct requirement of the plugin resolve (a pydantic `BaseModel` works identically in a consumer's service):
+
+```python
+pex_binary(
+    name="bin",
+    entry_point="api.py",
+)
+
+openapi_from_pex(
+    name="openapi",
+    entry_point="api.py:export_openapi",
+    dependencies=[":bin"],
+)
+```
+
+Build the document with `package` or `export-codegen`:
+
+```bash
+# Writes dist/src.python.examples.openapi_from_pex/openapi.json
+pants package src/python/examples/openapi_from_pex:openapi
+
+# Writes dist/codegen/openapi.json (identical bytes)
+pants export-codegen src/python/examples/openapi_from_pex:openapi
+```
+
+#### gusi.pants.backend.ray
+
+**Status**: Available
+
+Exports the `ray_job()` target generator, the `ray-submit` goal, and `package` support for submitting jobs to a Ray cluster using a sources-only job PEX and pinned requirements derived from the Pants lockfile. See [src/python/gusi/pants/backend/ray/README.md](src/python/gusi/pants/backend/ray/README.md) for parameters and usage.
 
 #### Future Backends
 
